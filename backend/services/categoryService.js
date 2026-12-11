@@ -1,5 +1,5 @@
 const MerchantCategory = require("../models/MerchantCategory");
-const { categorizeWithGemini } = require("./geminiService");
+const { categorizeWithGemini, categorizeBatchWithGemini } = require("./geminiService");
 
 const allowedCategories = [
   "Food",
@@ -175,8 +175,89 @@ async function getCategory(transaction, mappedCategory) {
   return geminiCategory;
 }
 
+/**
+ * Fast batch categorization: 1 DB cache read + in-memory rules + 1 Gemini batch call.
+ */
+async function assignCategoriesBatch(transactions, mappedCategory) {
+  const cacheMap = new Map();
+  try {
+    const cached = await MerchantCategory.find({}).lean();
+    for (const doc of cached) {
+      cacheMap.set(doc.merchantName, doc.category);
+    }
+  } catch (error) {
+    console.warn("⚠️ Exception while preloading DB cache:", error.message);
+  }
+
+  const newCacheDocs = [];
+  const pendingIndices = [];
+  const unknownSet = new Set();
+
+  for (let i = 0; i < transactions.length; i++) {
+    const tx = transactions[i];
+    const csvRaw = mappedCategory ? tx.metadata?.[mappedCategory] : null;
+    if (csvRaw) {
+      const matched = allowedCategories.find(
+        (c) => c.toLowerCase() === csvRaw.toString().trim().toLowerCase()
+      );
+      if (matched) {
+        tx.category = matched;
+        continue;
+      }
+    }
+
+    const merchantRaw = extractMerchant(tx.description);
+    if (!merchantRaw) {
+      tx.category = "Others";
+      continue;
+    }
+
+    const merchantName = merchantRaw.toLowerCase();
+    tx._merchantName = merchantName;
+
+    if (cacheMap.has(merchantName)) {
+      tx.category = cacheMap.get(merchantName);
+      continue;
+    }
+
+    const ruleMatch = matchRuleBased(merchantName) || matchRuleBased(tx.description);
+    if (ruleMatch) {
+      tx.category = ruleMatch;
+      cacheMap.set(merchantName, ruleMatch);
+      newCacheDocs.push({ merchantName, category: ruleMatch, source: "rule" });
+      continue;
+    }
+
+    unknownSet.add(merchantName);
+    pendingIndices.push(i);
+  }
+
+  if (unknownSet.size > 0) {
+    const batchResults = await categorizeBatchWithGemini([...unknownSet]);
+    for (const [m, cat] of Object.entries(batchResults)) {
+      cacheMap.set(m, cat);
+      newCacheDocs.push({ merchantName: m, category: cat, source: "gemini" });
+    }
+    for (const idx of pendingIndices) {
+      const tx = transactions[idx];
+      tx.category = batchResults[tx._merchantName] || "Others";
+    }
+  }
+
+  for (const tx of transactions) {
+    delete tx._merchantName;
+  }
+
+  if (newCacheDocs.length > 0) {
+    MerchantCategory.insertMany(newCacheDocs, { ordered: false }).catch(() => {});
+  }
+
+  return transactions;
+}
+
 module.exports = {
   allowedCategories,
   getCategory,
+  assignCategoriesBatch,
   extractMerchant
 };

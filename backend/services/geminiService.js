@@ -128,4 +128,59 @@ ${JSON.stringify(stats, null, 2)}`;
   }
 };
 
-module.exports = { categorizeWithGemini, generateFinancialInsights };
+/**
+ * Batch categorize an array of unique merchant names in a single Gemini call.
+ * Returns a map of { merchantNameLower: category }.
+ */
+const categorizeBatchWithGemini = async (merchantNames) => {
+  const resultMap = {};
+  if (!merchantNames || merchantNames.length === 0) return resultMap;
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    for (const m of merchantNames) resultMap[m] = "Others";
+    return resultMap;
+  }
+
+  const allowedCategories = [
+    "Food", "Transport", "Shopping", "Utilities", "Entertainment",
+    "Travel", "Healthcare", "Education", "Groceries", "Rent", "Others"
+  ];
+
+  try {
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({
+      model: GEMINI_MODEL,
+      generationConfig: { responseMimeType: "application/json" },
+    });
+
+    // Process in chunks of 80 to keep prompt/output compact
+    for (let i = 0; i < merchantNames.length; i += 80) {
+      const chunk = merchantNames.slice(i, i + 80);
+      const prompt = `Categorize each merchant/payee below into exactly one of:
+Food, Transport, Shopping, Utilities, Entertainment, Travel, Healthcare, Education, Groceries, Rent, Others.
+Note: personal names / individual transfers should be "Others".
+Return a JSON object mapping each exact input string to its category.
+
+Merchants:
+${JSON.stringify(chunk)}`;
+
+      const res = await model.generateContent(prompt);
+      const parsed = JSON.parse(res.response.text());
+      for (const m of chunk) {
+        const raw = (parsed[m] || "Others").toString();
+        const match = allowedCategories.find((c) => raw.toLowerCase().includes(c.toLowerCase()));
+        resultMap[m] = match || "Others";
+      }
+    }
+  } catch (error) {
+    console.error("❌ Gemini Batch Error:", error.message);
+    for (const m of merchantNames) {
+      if (!resultMap[m]) resultMap[m] = "Others";
+    }
+  }
+
+  return resultMap;
+};
+
+module.exports = { categorizeWithGemini, categorizeBatchWithGemini, generateFinancialInsights };

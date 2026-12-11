@@ -17,7 +17,7 @@
  * }
  */
 
-const { getCategory } = require("../services/categoryService");
+const { assignCategoriesBatch } = require("../services/categoryService");
 
 /**
  * Normalize an array of raw CSV rows using the detected column mapping.
@@ -32,18 +32,18 @@ const normalizeRows = async (rows, mapping, hasDebitCredit) => {
 
   for (const row of rows) {
     try {
-      const transaction = await normalizeRow(row, mapping, hasDebitCredit);
+      const transaction = normalizeRow(row, mapping, hasDebitCredit);
       if (transaction) {
         normalized.push(transaction);
       }
     } catch (err) {
-      // Skip malformed rows silently — log in development
       if (process.env.NODE_ENV !== "production") {
         console.warn("⚠️  Skipping malformed row:", err.message);
       }
     }
   }
 
+  await assignCategoriesBatch(normalized, mapping.category);
   return normalized;
 };
 
@@ -53,9 +53,9 @@ const normalizeRows = async (rows, mapping, hasDebitCredit) => {
  * @param {Object}  row            - Single raw CSV row
  * @param {Object}  mapping        - Column mapping
  * @param {boolean} hasDebitCredit  - Separate debit/credit columns
- * @returns {Promise<Object|null>} Normalized transaction or null if invalid
+ * @returns {Object|null} Normalized transaction or null if invalid
  */
-const normalizeRow = async (row, mapping, hasDebitCredit) => {
+const normalizeRow = (row, mapping, hasDebitCredit) => {
   // --- Extract and validate date ---
   const rawDate = getField(row, mapping.date);
   const date = parseDate(rawDate);
@@ -100,9 +100,8 @@ const normalizeRow = async (row, mapping, hasDebitCredit) => {
   const description = getField(row, mapping.description); // Kept raw, no cleanString
   const transactionType = cleanString(getField(row, mapping.transactionType));
 
-  // --- Category derivation ---
-  const transactionData = { description, ...row };
-  const category = await getCategory(transactionData, mapping.category);
+  // --- Category derivation (assigned in batch by normalizeRows) ---
+  const category = "Others";
 
   // --- Build metadata (full original row) ---
   const metadata = { ...row };

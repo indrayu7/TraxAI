@@ -1,12 +1,15 @@
 const express = require("express");
 const cors = require("cors");
 const dotenv = require("dotenv");
+const path = require("path");
+const fs = require("fs");
 const connectDB = require("./config/db");
 const authRoutes = require("./routes/auth");
 const uploadRoutes = require("./routes/upload");
 const categoryRoutes = require("./routes/category");
 
-// Load environment variables
+// Load environment variables (supports both backend/.env and root .env)
+dotenv.config({ path: path.join(__dirname, ".env") });
 dotenv.config();
 
 const app = express();
@@ -26,10 +29,22 @@ app.use("/api/category", categoryRoutes);
 app.get("/api/health", (req, res) => {
   res.status(200).json({
     success: true,
-    message: "Traano Backend is running 🚀",
+    message: "TraxAI Backend is running",
     timestamp: new Date().toISOString(),
   });
 });
+
+// Serve built frontend in production
+const frontendDist = path.join(__dirname, "../frontend/dist");
+if (fs.existsSync(frontendDist)) {
+  app.use(express.static(frontendDist));
+  app.use((req, res, next) => {
+    if (req.method === "GET" && !req.path.startsWith("/api")) {
+      return res.sendFile(path.join(frontendDist, "index.html"));
+    }
+    next();
+  });
+}
 
 // Global error handling middleware
 app.use((err, req, res, next) => {
